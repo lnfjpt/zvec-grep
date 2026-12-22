@@ -527,10 +527,17 @@ fn walk_entity_node<'tree>(
                 }
             }
         }
+        let start_node = if adapter.language() == crate::domain::Language::Python
+            && entity.kind() == "decorated_definition"
+        {
+            adapter::inner_python_definition(entity).unwrap_or(entity)
+        } else {
+            entity
+        };
         graph_context.add_contains_edge(
             entity_index,
-            entity.start_position().row + 1,
-            entity.start_position().column,
+            start_node.start_position().row + 1,
+            start_node.start_position().column,
         );
         // The alias belongs to this entity's own name, so it is read before the
         // name moves into the record.
@@ -1039,6 +1046,20 @@ fn walk_code_node_inner<'tree>(
     }
 }
 
+/// The syntax node that starts an entity's source range.
+///
+/// A Python decorator is its own syntax wrapping the `def`/`class` it decorates;
+/// the decorated definition's range starts at the declaration, matching the
+/// body and the language server's definition line, not at `@`.
+fn entity_start_node<'tree>(entity: &CodeEntity<'tree>) -> Node<'tree> {
+    if entity.language == crate::domain::Language::Python
+        && entity.node.kind() == "decorated_definition"
+    {
+        return adapter::inner_python_definition(entity.node).unwrap_or(entity.node);
+    }
+    entity.node
+}
+
 fn append_entity(
     source: &TextSource,
     entity: &CodeEntity<'_>,
@@ -1053,12 +1074,13 @@ fn append_entity(
         Some(&metadata),
         Some(source.relative_path),
     );
+    let start_node = entity_start_node(entity);
     let range = TextRange::from_coordinates(
-        entity.node.start_byte(),
+        start_node.start_byte(),
         entity.end_node.end_byte(),
-        entity.node.start_position().row + 1,
+        start_node.start_position().row + 1,
         entity.end_node.end_position().row + 1,
-        entity.node.start_position().column,
+        start_node.start_position().column,
         entity.end_node.end_position().column,
     )
     .expect("parser coordinates refer to source text");

@@ -355,8 +355,32 @@ fn cpp_member_callee(node: Node<'_>, source: &[u8]) -> Option<(String, String)> 
     }
     let field = function.child_by_field_name("field")?;
     let argument = function.child_by_field_name("argument")?;
-    let receiver = cpp_receiver_path(argument, source)?;
+    let receiver =
+        cpp_receiver_path(argument, source).or_else(|| cpp_temporary_receiver(argument, source))?;
     Some((node_text(field, source).to_owned(), receiver))
+}
+
+/// Prefix of a receiver that is a call expression (`C().g()`,
+/// `factory().run()`, `target()->run()`): the resolver evaluates the call's
+/// type in the call's scope rather than looking the spelling up as a binding.
+const CALL_RECEIVER_MARKER: &str = "call:(";
+
+fn cpp_call_receiver(expression: &str) -> String {
+    format!("{CALL_RECEIVER_MARKER}{expression})")
+}
+
+/// A call-shaped receiver names the value the call yields. The marker keeps
+/// the call as written so the resolver evaluates its return type; a receiver
+/// it cannot type stays unresolved rather than guessed.
+fn cpp_temporary_receiver(node: Node<'_>, source: &[u8]) -> Option<String> {
+    if node.kind() != "call_expression" {
+        return None;
+    }
+    let expression = collapse_whitespace(node_text(node, source));
+    if expression.is_empty() || expression.chars().count() > MAX_CALLEE_TEXT_CHARS {
+        return None;
+    }
+    Some(cpp_call_receiver(&expression))
 }
 
 /// Joins a Java `method_invocation`'s `object` and `name` fields back into
@@ -644,6 +668,23 @@ fn visit_for_calls(
                 column,
             );
         }
+    } else if matches!(format, FileFormat::TypeScript | FileFormat::JavaScript)
+        && node.kind() == "member_expression"
+        && is_getter_read_site(node)
+        && let Some(property) = node.child_by_field_name("property")
+        && property.kind() == "property_identifier"
+        && let Some(path) = member_expression(node, source)
+        && let Some((receiver, name)) = path.rsplit_once('.')
+    {
+        let position = property.start_position();
+        context.add_accessor_read_edge(
+            owner_index,
+            name,
+            Some(receiver),
+            Some(node_text(node, source)),
+            position.row + 1,
+            position.column,
+        );
     } else if node.kind() == "compound_literal_expression"
         && let Some((name, position)) = constructed_type_name(node, source)
     {
@@ -756,6 +797,35 @@ fn java_constructor_target<'tree>(
             Some((target, node_text(target, source).to_owned()))
         }
         _ => None,
+    }
+}
+
+/// Whether a TS/JS member expression is a value read (`obj.value`), not a
+/// method call's callee, a write target, or a type-only spelling.
+fn is_getter_read_site(node: Node<'_>) -> bool {
+    let Some(property) = node.child_by_field_name("property") else {
+        return false;
+    };
+    if property.kind() != "property_identifier" {
+        return false;
+    }
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    match parent.kind() {
+        "call_expression" => parent.child_by_field_name("function") != Some(node),
+        "new_expression" => parent.child_by_field_name("constructor") != Some(node),
+        "assignment_expression" | "augmented_assignment_expression" => {
+            parent.child_by_field_name("left") != Some(node)
+        }
+        "update_expression"
+        | "delete_expression"
+        | "import_statement"
+        | "export_statement"
+        | "type_annotation"
+        | "type_alias_declaration"
+        | "interface_declaration" => false,
+        _ => true,
     }
 }
 

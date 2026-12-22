@@ -1246,7 +1246,7 @@ fn classify_javascript_typescript(node: Node<'_>) -> Option<SymbolType> {
     classify_code_node(node)
 }
 
-fn inner_python_definition(node: Node<'_>) -> Option<Node<'_>> {
+pub(super) fn inner_python_definition(node: Node<'_>) -> Option<Node<'_>> {
     if node.kind() != "decorated_definition" {
         return None;
     }
