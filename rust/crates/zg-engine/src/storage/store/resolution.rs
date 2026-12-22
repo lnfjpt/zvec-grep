@@ -364,7 +364,7 @@ impl SymbolIndex {
 /// `requires(...)` — are not the parameter list, and a list this function
 /// cannot place returns `None`, so an entity without that evidence never
 /// stands in for one that has it.
-fn parameter_evidence(signature: Option<&str>) -> Option<String> {
+pub(crate) fn parameter_evidence(signature: Option<&str>) -> Option<String> {
     let signature = signature?;
     let (start, end) = outer_parameter_group(signature)?;
     let mut parameters = Vec::new();
@@ -383,6 +383,46 @@ fn parameter_evidence(signature: Option<&str>) -> Option<String> {
     }
     parameters.push(normalize_parameter(&signature[begin..end]));
     Some(parameters.join(","))
+}
+
+/// The member qualifiers a signature states after its parameter list:
+/// `const`, `volatile`, `&` and `&&` are part of a member's identity, so
+/// `void f(int) const` and `void f(int)` are two members of one class and the
+/// body of one never overrides the other.
+///
+/// Spacing is not evidence, so `const&` and `const &` state the same qualifiers
+/// and `&&` stays distinct from `&`.
+///
+/// A signature whose parameter list cannot be placed yields `None`, which a
+/// comparison treats as absent evidence rather than as "unqualified".
+pub(crate) fn qualifier_evidence(signature: Option<&str>) -> Option<String> {
+    let signature = signature?;
+    let (_, end) = outer_parameter_group(signature)?;
+    let mut qualifiers = Vec::new();
+    for token in signature[end..].split(|character: char| {
+        character.is_whitespace()
+            || matches!(
+                character,
+                '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '=' | ',' | ';' | ':'
+            )
+    }) {
+        // A token that carries the reference qualifier writes it joined to the
+        // word (`const&`) as often as apart (`const &`); each `&` is one
+        // qualifier of its own, so `&&` never collapses into `&`.
+        for part in token.split_inclusive('&') {
+            match part.strip_suffix('&') {
+                Some(word) => {
+                    if matches!(word, "const" | "volatile") {
+                        qualifiers.push(word);
+                    }
+                    qualifiers.push("&");
+                }
+                None if matches!(part, "const" | "volatile") => qualifiers.push(part),
+                None => {}
+            }
+        }
+    }
+    Some(qualifiers.join(" "))
 }
 
 /// The span between the parentheses of the function declarator's parameter

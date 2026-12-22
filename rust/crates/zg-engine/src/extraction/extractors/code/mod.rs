@@ -1,4 +1,5 @@
 mod adapter;
+mod cpp_annotations;
 mod csharp_preprocessor;
 pub(in crate::extraction) mod graph;
 mod outline;
@@ -23,8 +24,8 @@ use self::adapter::{
     resolve_adapter, text,
 };
 use self::graph::{
-    WalkContext, alias_target_of, collect_import_edge, collect_inheritance_edges, is_import_node,
-    partition_walk, scan_binding_declarations, scan_call_edges, scan_preprocessor,
+    FILE_SCOPE_INDEX, WalkContext, alias_target_of, collect_import_edge, collect_inheritance_edges,
+    is_import_node, partition_walk, scan_binding_declarations, scan_call_edges, scan_preprocessor,
     scan_return_types,
 };
 use super::plain_text::extract_plain_text_entities;
@@ -118,7 +119,7 @@ fn extract_code(
     if parser.set_language(&language).is_err() {
         return Ok(fallback_output(source, max_chars, overlap_chars));
     }
-    let Some(tree) = parser.parse(source.text, None) else {
+    let Some(tree) = parse_code(&mut parser, source.text, code_format) else {
         return Ok(fallback_output(source, max_chars, overlap_chars));
     };
     // The scan and the walk that follow recurse once per level of this tree,
@@ -190,6 +191,45 @@ fn extract_code(
     ))
 }
 
+fn parse_code(
+    parser: &mut Parser,
+    source: &str,
+    code_format: FileFormat,
+) -> Option<tree_sitter::Tree> {
+    let mut tree = parser.parse(source, None)?;
+    // Annotation macros sit where the C++ grammar expects a type or declarator,
+    // so a declaration carrying one recovers with `ERROR` nodes that lose the
+    // name it declares. Reparse a masked copy when that yields a cleaner tree:
+    // the mask keeps every byte offset, so nodes still slice the original text.
+    if matches!(code_format, FileFormat::C | FileFormat::Cpp) && tree.root_node().has_error() {
+        let masked = cpp_annotations::mask_annotation_macros(source);
+        if masked != source
+            && let Some(recovered) = parser.parse(&masked, None)
+            && syntax_errors(recovered.root_node()) < syntax_errors(tree.root_node())
+        {
+            tree = recovered;
+        }
+    }
+    Some(tree)
+}
+
+/// Number of `ERROR` and missing nodes a parsed tree carries, counted without
+/// recursion so a deep recovery tree cannot exhaust the stack first.
+fn syntax_errors(root: Node<'_>) -> usize {
+    let mut count = 0;
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        if node.is_error() || node.is_missing() {
+            count += 1;
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+    count
+}
+
 /// Deepest nesting one parsed tree holds, read with a cursor rather than a
 /// recursive descent: the measurement decides whether the recursive passes
 /// below can run, so it must hold for any depth the parser produced.
@@ -252,11 +292,18 @@ fn assemble_output(
         // its translation units when it carries preprocessor directives — a
         // header of nothing but `#define`s and `#include`s is exactly that, and
         // the resolver needs those directives to read the includer's macro
-        // state. The graph is therefore kept when the scan recorded one.
+        // state. Free code outside declarations (`describe(...)` bodies, a
+        // script's top-level calls) records references on the file scope, so
+        // those are kept too. The graph is therefore kept when the scan
+        // recorded one.
         let partitioned = graph_context
             .is_collecting()
             .then(|| partition_walk(graph_context, entity_heads))
-            .filter(|graph| !graph.directives.is_empty());
+            .filter(|graph| {
+                !graph.directives.is_empty()
+                    || !graph.pending.is_empty()
+                    || !graph.resolved.is_empty()
+            });
         return ExtractionOutput {
             fragments: extract_plain_code_entities(source, max_chars, overlap_chars),
             graph: partitioned,
@@ -629,9 +676,24 @@ fn walk_entity_node<'tree>(
         } else {
             None
         };
+        // JS/TS constructor calls belong to the enclosing class: the class
+        // is the callable the hierarchy surfaces, while the constructor entity
+        // keeps its field bindings for `this.field` resolution.
+        let call_owner_index = if matches!(format, FileFormat::TypeScript | FileFormat::JavaScript)
+            && entity.node.kind() == "method_definition"
+            && entity
+                .node
+                .parent()
+                .is_some_and(|parent| parent.kind() == "class_body")
+            && adapter.extract_name(entity.node, source).as_deref() == Some("constructor")
+        {
+            graph_context.current_scope_index().unwrap_or(entity_index)
+        } else {
+            entity_index
+        };
         scan_call_edges(
             entity.node,
-            entity_index,
+            call_owner_index,
             source,
             format,
             graph_context,
@@ -857,11 +919,13 @@ fn walk_code_node<'tree>(
         out,
         graph_context,
         format,
+        false,
     );
 }
 
 // Mirrors the entity walk: one pass owns scope entry, file-scoped namespace
 // propagation and conditional-compilation branches.
+#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_lines)]
 fn walk_code_node_inner<'tree>(
     node: Node<'tree>,
@@ -871,6 +935,7 @@ fn walk_code_node_inner<'tree>(
     out: &mut Vec<CodeEntity<'tree>>,
     graph_context: &mut WalkContext,
     format: FileFormat,
+    free_code_scanned: bool,
 ) -> CSharpFileNamespace {
     let parent_breadcrumb = breadcrumb;
     let mut breadcrumb = std::borrow::Cow::Borrowed(parent_breadcrumb);
@@ -910,6 +975,37 @@ fn walk_code_node_inner<'tree>(
             let boundary = |nested: Node<'_>| adapter.is_entity(nested) || adapter.is_scope(nested);
             scan_call_edges(child, owner, source, format, graph_context, Some(&boundary));
             scan_binding_declarations(child, owner, source, format, graph_context, Some(&boundary));
+        }
+        // Code outside every declaration (`describe(...)` callbacks, a
+        // script's top-level statements) has no entity owner, so its calls
+        // and bindings belong to the file scope. The boundary leaves nested
+        // entities and scopes to their own walks.
+        let free_code_scan = !is_entity
+            && !is_scope
+            && !free_code_scanned
+            && entry.is_none()
+            && matches!(format, FileFormat::TypeScript | FileFormat::JavaScript)
+            && graph_context.is_collecting()
+            && graph_context.current_scope_index().is_none()
+            && !is_import_node(child, format);
+        if free_code_scan {
+            let boundary = |nested: Node<'_>| adapter.is_entity(nested) || adapter.is_scope(nested);
+            scan_call_edges(
+                child,
+                FILE_SCOPE_INDEX,
+                source,
+                format,
+                graph_context,
+                Some(&boundary),
+            );
+            scan_binding_declarations(
+                child,
+                FILE_SCOPE_INDEX,
+                source,
+                format,
+                graph_context,
+                Some(&boundary),
+            );
         }
         let scope_entity_index = is_entity.then(|| {
             walk_entity_node(
@@ -969,6 +1065,7 @@ fn walk_code_node_inner<'tree>(
                 out,
                 graph_context,
                 format,
+                free_code_scanned || free_code_scan,
             );
             if format == FileFormat::CSharp {
                 match nested_ns {
@@ -1024,6 +1121,7 @@ fn walk_code_node_inner<'tree>(
                 out,
                 graph_context,
                 format,
+                free_code_scanned,
             )
         });
         match node
