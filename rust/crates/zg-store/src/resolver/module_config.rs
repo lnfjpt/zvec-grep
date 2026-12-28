@@ -10,14 +10,14 @@ use serde_json::{Map, Value};
 use super::{RuleCaches, importing_dir, join_specifier};
 
 #[derive(Clone, Default)]
-pub(super) struct TsConfig {
+pub struct TsConfig {
     pub base_url: Option<String>,
     // None inherits earlier mappings; Some(empty) explicitly clears them.
     pub paths: Option<Map<String, Value>>,
     pub paths_directory: String,
 }
 
-pub(super) fn read(caches: &mut RuleCaches, path: &str) -> Result<Option<Arc<Value>>, ()> {
+pub fn read(caches: &mut RuleCaches, path: &str) -> Result<Option<Arc<Value>>, ()> {
     let Some(root) = &caches.source_root else {
         return Ok(None);
     };
@@ -60,7 +60,7 @@ pub(super) fn read(caches: &mut RuleCaches, path: &str) -> Result<Option<Arc<Val
         .clone()
 }
 
-pub(super) fn typescript(caches: &mut RuleCaches, path: &str) -> Result<Option<Arc<TsConfig>>, ()> {
+pub fn typescript(caches: &mut RuleCaches, path: &str) -> Result<Option<Arc<TsConfig>>, ()> {
     typescript_inner(caches, path, 32)
 }
 

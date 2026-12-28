@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use tree_sitter::{Node, Parser};
 
-use crate::domain::EntityId;
+use zg_code::domain::EntityId;
 
 use super::{IndexStore, ResolutionSnapshot, RuleCaches, is_type_scope};
 
 #[derive(Default)]
-pub(super) struct TypeCache {
+pub struct TypeCache {
     identities: HashMap<(u32, String), (u32, String)>,
     imports: HashMap<u32, Arc<Imports>>,
     modules: HashMap<u32, Module>,
@@ -31,13 +31,13 @@ struct Module {
     directory: String,
 }
 
-pub(super) fn identity(
+pub fn identity(
     store: &IndexStore,
     snapshot: &ResolutionSnapshot,
     file: u32,
     scope: &str,
     caches: &mut RuleCaches,
-) -> crate::EngineResult<(u32, String)> {
+) -> zg_code::EngineResult<(u32, String)> {
     identity_inner(store, snapshot, file, scope, caches, 8)
 }
 
@@ -48,7 +48,7 @@ fn identity_inner(
     scope: &str,
     caches: &mut RuleCaches,
     remaining: usize,
-) -> crate::EngineResult<(u32, String)> {
+) -> zg_code::EngineResult<(u32, String)> {
     let key = (file, scope.to_owned());
     if let Some(identity) = caches.rust_types.identities.get(&key) {
         return Ok(identity.clone());
@@ -143,7 +143,7 @@ fn declares_type(
     snapshot: &ResolutionSnapshot,
     file: u32,
     name: &str,
-) -> crate::EngineResult<bool> {
+) -> zg_code::EngineResult<bool> {
     let ids = snapshot
         .lookup_candidates(name)
         .unwrap_or_default()
@@ -185,7 +185,7 @@ fn glob_identity(
     globs: &[String],
     caches: &mut RuleCaches,
     remaining: usize,
-) -> crate::EngineResult<Option<(u32, String)>> {
+) -> zg_code::EngineResult<Option<(u32, String)>> {
     let name = key.1.split('<').next().unwrap_or(&key.1);
     let Some(candidates) = snapshot.lookup_candidates(name) else {
         return Ok(None);
@@ -222,7 +222,7 @@ fn imports(
     store: &IndexStore,
     file: u32,
     caches: &mut RuleCaches,
-) -> crate::EngineResult<Arc<Imports>> {
+) -> zg_code::EngineResult<Arc<Imports>> {
     if let Some(imports) = caches.rust_types.imports.get(&file) {
         return Ok(Arc::clone(imports));
     }
