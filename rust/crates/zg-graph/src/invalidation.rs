@@ -4,7 +4,7 @@ use rusqlite::{Transaction, TransactionBehavior, params};
 use serde_json::Value;
 
 use super::{Result, SqliteGraphStorage};
-use crate::domain::{FileGraphResult, GraphEdgeKind};
+use zg_code::domain::{FileGraphResult, GraphEdgeKind};
 
 /// `zg_stale_names.kind` of one symbol name the pass wrote.
 const STALE_NAME: i64 = 0;
@@ -91,7 +91,7 @@ impl SqliteGraphStorage {
     /// Rejects SQLite failures. Consuming the record happens in the same
     /// transaction as the requeue, so a failed attempt keeps the evidence for
     /// the next pass instead of losing the retry intent.
-    pub(crate) fn requeue_stale_resolutions(&mut self) -> Result<usize> {
+    pub fn requeue_stale_resolutions(&mut self) -> Result<usize> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -163,7 +163,7 @@ impl SqliteGraphStorage {
     ///
     /// # Errors
     /// Propagates SQLite errors.
-    pub(crate) fn set_resolver_state(&mut self, key: &str, value: &str) -> Result<()> {
+    pub fn set_resolver_state(&mut self, key: &str, value: &str) -> Result<()> {
         self.connection.execute(
             "INSERT INTO zg_resolver_state (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -176,7 +176,7 @@ impl SqliteGraphStorage {
     ///
     /// # Errors
     /// Propagates SQLite errors.
-    pub(crate) fn delete_resolver_state(&mut self, key: &str) -> Result<()> {
+    pub fn delete_resolver_state(&mut self, key: &str) -> Result<()> {
         self.connection
             .execute("DELETE FROM zg_resolver_state WHERE key = ?1", [key])?;
         Ok(())
@@ -188,7 +188,7 @@ impl SqliteGraphStorage {
     ///
     /// # Errors
     /// Propagates SQLite errors.
-    pub(crate) fn requeue_language_resolutions(&mut self, language: &str) -> Result<usize> {
+    pub fn requeue_language_resolutions(&mut self, language: &str) -> Result<usize> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -247,14 +247,14 @@ pub(super) fn replace_csharp_dependencies(
     for node in &graph.nodes {
         let Some(name) = &node.name else { continue };
         insert.execute(params![file_id, name, true])?;
-        if node.kind == crate::domain::SymbolType::Module {
+        if node.kind == zg_code::domain::SymbolType::Module {
             // `namespace N.Q` occupies both name segments; callers can depend
             // on either prefix without spelling the full declaration name.
             for segment in name.split('.').filter(|segment| !segment.is_empty()) {
                 insert.execute(params![file_id, segment, true])?;
             }
         }
-        if node.kind == crate::domain::SymbolType::Value {
+        if node.kind == zg_code::domain::SymbolType::Value {
             insert.execute(params![file_id, name, 2])?;
         }
     }
@@ -345,10 +345,10 @@ pub(super) fn replace_kotlin_dependencies(
         if let Some(name) = &node.name
             && matches!(
                 node.kind,
-                crate::domain::SymbolType::Value
-                    | crate::domain::SymbolType::Class
-                    | crate::domain::SymbolType::Enum
-                    | crate::domain::SymbolType::Interface
+                zg_code::domain::SymbolType::Value
+                    | zg_code::domain::SymbolType::Class
+                    | zg_code::domain::SymbolType::Enum
+                    | zg_code::domain::SymbolType::Interface
             )
         {
             insert.execute(params![file_id, name, true])?;
