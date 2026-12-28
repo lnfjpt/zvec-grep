@@ -7097,6 +7097,7 @@ dependencies = [
  "tree-sitter-cpp",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+ "unicode-segmentation",
  "uuid",
  "zg-code",
  "zg-graph",
